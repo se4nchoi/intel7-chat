@@ -23,6 +23,7 @@ class RoomConfig:
     transport_mode: str = "http"
     public_hostname: str = "chat.seanchoi.space"
     traefik_path: str = ""
+    acme_ca: str = "production"
 
     @property
     def data_path(self) -> Path:

@@ -65,13 +65,15 @@ class TestConfigAndCLI:
             server_name="테스트 방",
             transport_mode="https",
             public_hostname="chat.seanchoi.space",
-            traefik_path="traefik/bin/traefik.exe"
+            traefik_path="traefik/bin/traefik.exe",
+            acme_ca="staging"
         )
         save_config(cfg, cfg_file)
         loaded = load_config(cfg_file)
         assert loaded.transport_mode == "https"
         assert loaded.public_hostname == "chat.seanchoi.space"
         assert loaded.traefik_path == "traefik/bin/traefik.exe"
+        assert loaded.acme_ca == "staging"
 
     def test_cli_flags_mutually_exclusive(self):
         with pytest.raises(SystemExit):
@@ -163,9 +165,18 @@ class TestTraefikValidationAndFailSafe:
         assert "유효한 VERCEL_API_TOKEN이 필요합니다" in str(exc_info.value)
 
     def test_validate_hostname_syntax(self):
-        run.validate_hostname("chat.seanchoi.space")
-        run.validate_hostname("sub-domain.example.com")
-        run.validate_hostname("localhost")
+        assert run.validate_hostname("chat.seanchoi.space") == "chat.seanchoi.space"
+        assert run.validate_hostname("sub-domain.example.com") == "sub-domain.example.com"
+        assert run.validate_hostname("chat.seanchoi.space.") == "chat.seanchoi.space"
+
+        # Reject non-FQDNs and invalid chars
+        with pytest.raises(ValueError) as exc:
+            run.validate_hostname("localhost")
+        assert "FQDN" in str(exc.value)
+
+        with pytest.raises(ValueError) as exc:
+            run.validate_hostname("singlename")
+        assert "FQDN" in str(exc.value)
 
         with pytest.raises(ValueError):
             run.validate_hostname("chat.seanchoi.space; injection")
@@ -178,17 +189,128 @@ class TestTraefikValidationAndFailSafe:
         traefik_dir = tmp_path / "traefik"
         traefik_dir.mkdir()
         tpl_static = traefik_dir / "traefik.yml.template"
-        tpl_static.write_text("global:\n  checkNewVersion: false\n", encoding="utf-8")
+        tpl_static.write_text("global:\n  checkNewVersion: false\n{ca_server_line}", encoding="utf-8")
         tpl_dynamic = traefik_dir / "dynamic.yml.template"
         tpl_dynamic.write_text('http:\n  routers:\n    bamboochat:\n      rule: "Host(`{hostname}`)"\n', encoding="utf-8")
 
-        cfg = RoomConfig(public_hostname="custom.domain.test")
+        cfg = RoomConfig(public_hostname="custom.domain.test", acme_ca="production")
         monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in ("traefik", ".env") else Path(*args))
 
         traefik_yml, dynamic_yml = run.generate_traefik_configuration(cfg)
         dynamic_content = dynamic_yml.read_text(encoding="utf-8")
+        static_content = traefik_yml.read_text(encoding="utf-8")
+
         assert "Host(`custom.domain.test`)" in dynamic_content
         assert "{hostname}" not in dynamic_content
+        # Generated configs must NEVER contain secrets
+        assert "VERCEL_API_TOKEN" not in dynamic_content
+        assert "VERCEL_API_TOKEN" not in static_content
+
+    def test_acme_staging_configuration_rendering(self, tmp_path, monkeypatch):
+        traefik_dir = tmp_path / "traefik"
+        traefik_dir.mkdir()
+        tpl_static = traefik_dir / "traefik.yml.template"
+        tpl_static.write_text("acme:\n  {ca_server_line}storage: acme.json\n", encoding="utf-8")
+        tpl_dynamic = traefik_dir / "dynamic.yml.template"
+        tpl_dynamic.write_text('Host(`{hostname}`)', encoding="utf-8")
+
+        cfg = RoomConfig(public_hostname="custom.domain.test", acme_ca="staging")
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in ("traefik", ".env") else Path(*args))
+
+        traefik_yml, _ = run.generate_traefik_configuration(cfg, acme_staging=True)
+        static_content = traefik_yml.read_text(encoding="utf-8")
+        assert "acme-staging-v02.api.letsencrypt.org" in static_content
+
+    def test_port_conflicts_fail_preflight(self, monkeypatch):
+        fake_bin = Path("fake_traefik.exe")
+        monkeypatch.setattr(run, "find_traefik_binary", lambda cfg: fake_bin)
+        monkeypatch.setattr(run, "read_vercel_token", lambda: "mock_tok")
+        monkeypatch.setattr(run, "generate_traefik_configuration", lambda cfg, acme_staging=False: (Path("traefik.yml"), Path("dynamic.yml")))
+
+        # Test Port 443 in use
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": port == 443)
+        with pytest.raises(SystemExit) as exc:
+            with patch("sys.argv", ["run.py", "--https"]):
+                run.main()
+        assert exc.value.code == 1
+
+        # Test Port 80 in use
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": port == 80)
+        with pytest.raises(SystemExit) as exc:
+            with patch("sys.argv", ["run.py", "--https"]):
+                run.main()
+        assert exc.value.code == 1
+
+        # Test Port 8000 in use
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": port == 8000)
+        with pytest.raises(SystemExit) as exc:
+            with patch("sys.argv", ["run.py", "--https"]):
+                run.main()
+        assert exc.value.code == 1
+
+    def test_live_but_unready_traefik_fails_and_terminates(self, monkeypatch):
+        fake_bin = Path("fake_traefik.exe")
+        monkeypatch.setattr(run, "find_traefik_binary", lambda cfg: fake_bin)
+        monkeypatch.setattr(run, "read_vercel_token", lambda: "mock_tok")
+        monkeypatch.setattr(run, "generate_traefik_configuration", lambda cfg, acme_staging=False: (Path("traefik.yml"), Path("dynamic.yml")))
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": False)
+
+        # Mock Traefik process as alive (poll() returns None)
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        mock_proc.returncode = None
+        monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: mock_proc)
+
+        # Mock socket connection to always fail (port 443 never ready)
+        monkeypatch.setattr("socket.create_connection", MagicMock(side_effect=OSError("Port not open")))
+
+        with pytest.raises(SystemExit) as exc:
+            with patch("sys.argv", ["run.py", "--https"]):
+                run.main()
+
+        assert exc.value.code == 1
+        # Child process MUST be terminated
+        mock_proc.terminate.assert_called()
+
+    def test_uvicorn_runtime_arguments_https_vs_http(self, monkeypatch):
+        fake_bin = Path("fake_traefik.exe")
+        monkeypatch.setattr(run, "find_traefik_binary", lambda cfg: fake_bin)
+        monkeypatch.setattr(run, "read_vercel_token", lambda: "mock_tok")
+        monkeypatch.setattr(run, "generate_traefik_configuration", lambda cfg, acme_staging=False: (Path("traefik.yml"), Path("dynamic.yml")))
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": False)
+
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+        monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: mock_proc)
+        monkeypatch.setattr("socket.create_connection", MagicMock())
+
+        uvicorn_calls = []
+
+        def mock_uvicorn_run(*args, **kwargs):
+            uvicorn_calls.append(kwargs)
+
+        monkeypatch.setattr("uvicorn.run", mock_uvicorn_run)
+
+        # Test HTTPS run
+        with patch("sys.argv", ["run.py", "--https"]):
+            run.main()
+
+        assert len(uvicorn_calls) == 1
+        https_kw = uvicorn_calls[0]
+        assert https_kw["host"] == "127.0.0.1"
+        assert https_kw["port"] == 8000
+        assert https_kw["proxy_headers"] is True
+        assert https_kw["forwarded_allow_ips"] == "127.0.0.1,::1"
+
+        # Test HTTP fallback run
+        uvicorn_calls.clear()
+        with patch("sys.argv", ["run.py", "--http-lan"]):
+            run.main()
+
+        assert len(uvicorn_calls) == 1
+        http_kw = uvicorn_calls[0]
+        assert http_kw["proxy_headers"] is False
+        assert http_kw["forwarded_allow_ips"] == ""
 
     def test_data_integrity_preserved_across_transport_modes(self):
         u = database.create_user("student1", "hash123")

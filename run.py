@@ -38,15 +38,20 @@ def is_port_in_use(port: int, host: str = "0.0.0.0") -> bool:
         except OSError:
             return True
 
-def validate_hostname(hostname: str) -> None:
-    """Validates that hostname is a syntactically valid DNS name."""
-    if not hostname or len(hostname) > 253:
+def validate_hostname(hostname: str) -> str:
+    """Validates that hostname is a syntactically valid public FQDN (at least 2 labels, e.g. chat.seanchoi.space)."""
+    if not hostname:
+        raise ValueError("호스트명이 비어 있습니다.")
+    normalized = hostname.strip().rstrip(".").lower()
+    if len(normalized) > 253:
         raise ValueError(f"유효하지 않은 호스트명 길이입니다: {hostname}")
-    # Regex check: DNS label characters only (alphanumeric and hyphens, separated by dots)
-    label_regex = r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
-    labels = hostname.rstrip(".").split(".")
+    if normalized == "localhost" or "." not in normalized:
+        raise ValueError(f"HTTPS public_hostname은 유효한 공개 FQDN이어야 합니다 (예: chat.seanchoi.space): {hostname}")
+    label_regex = r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    labels = normalized.split(".")
     if not all(re.match(label_regex, label) for label in labels):
         raise ValueError(f"유효하지 않은 호스트명 형식입니다: {hostname}")
+    return normalized
 
 def read_vercel_token() -> str:
     """Reads VERCEL_API_TOKEN from environment or .env without leaking."""
@@ -100,9 +105,9 @@ def find_traefik_binary(config: RoomConfig) -> Optional[Path]:
         return Path(which).resolve()
     return None
 
-def generate_traefik_configuration(config: RoomConfig) -> Tuple[Path, Path]:
+def generate_traefik_configuration(config: RoomConfig, acme_staging: bool = False) -> Tuple[Path, Path]:
     """Validates hostname and renders Traefik static and dynamic configuration."""
-    validate_hostname(config.public_hostname)
+    norm_hostname = validate_hostname(config.public_hostname)
 
     traefik_dir = Path("traefik").resolve()
     data_dir = traefik_dir / "data"
@@ -118,11 +123,18 @@ def generate_traefik_configuration(config: RoomConfig) -> Tuple[Path, Path]:
     if not dynamic_tpl.is_file():
         raise RuntimeError(f"Traefik 동적 설정 템플릿을 찾을 수 없습니다: {dynamic_tpl}")
 
-    # Write static traefik.yml
-    traefik_yml.write_text(traefik_tpl.read_text(encoding="utf-8"), encoding="utf-8")
+    # Render static traefik.yml with ACME CA server configuration
+    is_staging = acme_staging or getattr(config, "acme_ca", "production").lower() == "staging"
+    if is_staging:
+        ca_server_line = 'caServer: "https://acme-staging-v02.api.letsencrypt.org/directory"\n      '
+    else:
+        ca_server_line = ""
 
-    # Render dynamic.yml with public_hostname substituted
-    dynamic_content = dynamic_tpl.read_text(encoding="utf-8").replace("{hostname}", config.public_hostname)
+    static_content = traefik_tpl.read_text(encoding="utf-8").replace("{ca_server_line}", ca_server_line)
+    traefik_yml.write_text(static_content, encoding="utf-8")
+
+    # Render dynamic.yml with normalized public_hostname substituted
+    dynamic_content = dynamic_tpl.read_text(encoding="utf-8").replace("{hostname}", norm_hostname)
     dynamic_yml.write_text(dynamic_content, encoding="utf-8")
 
     return traefik_yml, dynamic_yml
@@ -196,6 +208,9 @@ def main() -> None:
     transport_group.add_argument("--http-lan", action="store_true",
                                 help="암호화되지 않은 HTTP LAN 모드로 서버를 시작합니다.")
 
+    parser.add_argument("--acme-staging", action="store_true",
+                        help="Let's Encrypt Staging CA를 사용하여 인증서 발급 테스트를 수행합니다 (Rate Limit 방지).")
+
     registration = parser.add_mutually_exclusive_group()
     registration.add_argument("--open-registration", action="store_true",
                               help="학생 계정 신규 가입을 허용합니다.")
@@ -257,29 +272,33 @@ def main() -> None:
 
         try:
             token = read_vercel_token()
-            traefik_yml, _ = generate_traefik_configuration(config)
+            traefik_yml, _ = generate_traefik_configuration(config, acme_staging=args.acme_staging)
         except Exception as exc:
             print(f"\n❌ HTTPS를 시작하지 못했습니다: {exc}")
             print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
             sys.exit(1)
 
-        # Port availability checks
+        # Port availability preflight checks (hard failure on conflict)
         if is_port_in_use(443):
-            print("\n❌ HTTPS를 시작하지 못했습니다: 포트 443이 이미 다른 프로세스에 의해 사용 중입니다.")
+            print("\n❌ HTTPS를 시작하지 못했습니다: HTTPS 포트 443이 이미 다른 프로세스에 의해 사용 중입니다.")
+            print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
+            sys.exit(1)
+        if is_port_in_use(80):
+            print("\n❌ HTTPS를 시작하지 못했습니다: HTTP 리다이렉트 포트 80이 이미 다른 프로세스에 의해 사용 중입니다.")
             print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
             sys.exit(1)
         if is_port_in_use(8000, "127.0.0.1"):
             print("\n❌ HTTPS를 시작하지 못했습니다: 백엔드 포트 8000 (127.0.0.1)이 이미 사용 중입니다.")
             print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
             sys.exit(1)
-        if is_port_in_use(80):
-            print("⚠️ 경고: 포트 80이 이미 사용 중입니다. HTTP -> HTTPS 자동 리다이렉트가 제한될 수 있습니다.")
 
+        ca_mode = "Let's Encrypt Staging (테스트용)" if (args.acme_staging or getattr(config, "acme_ca", "") == "staging") else "Let's Encrypt Production"
         print("\n===========================================================")
         print(f"BambooChat 서버 시작 [{config.server_name} · 🔒 HTTPS 보안 모드]")
         print(f"클라이언트 접속 주소: https://{config.public_hostname}")
         print("백엔드 바인드: 127.0.0.1:8000 (루프백 전용)")
         print(f"리버스 프록시: Traefik ({traefik_bin})")
+        print(f"인증서 발급 환경: {ca_mode}")
         print(f"데이터 저장: {config.data_path}")
         print("===========================================================\n")
 
@@ -306,11 +325,20 @@ def main() -> None:
                 except OSError:
                     time.sleep(0.3)
 
-            if not ready and traefik_proc.poll() is not None:
-                print(f"❌ Traefik 프로세스가 시작되지 못했습니다 (종료 코드: {traefik_proc.returncode}).")
+            # If readiness timeout reached without ready, fail hard and terminate child
+            if not ready:
+                print("\n❌ HTTPS를 시작하지 못했습니다: Traefik이 제한 시간(5초) 내에 포트 443을 개방하지 못했습니다.")
+                if traefik_proc and traefik_proc.poll() is None:
+                    traefik_proc.terminate()
+                    try:
+                        traefik_proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        traefik_proc.kill()
                 sys.exit(1)
         except Exception as exc:
             print(f"❌ Traefik 실행 실패: {exc}")
+            if traefik_proc and traefik_proc.poll() is None:
+                traefik_proc.terminate()
             sys.exit(1)
 
         try:
