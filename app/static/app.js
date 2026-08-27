@@ -2311,6 +2311,11 @@ async function fetchChannelMessages(conv) {
   }
 }
 
+function getTransportWarningText() {
+  const isSecure = window.isSecureContext || location.protocol === 'https:';
+  return isSecure ? '🔒 HTTPS LAN · 암호화된 연결' : '⚠️ HTTP LAN · 암호화되지 않음 · 민감정보 공유 금지';
+}
+
 function switchConversation(id) {
   if (!conversations.has(id)) return;
   saveCurrentDraft();
@@ -2323,11 +2328,12 @@ function switchConversation(id) {
     channelSettingsBtn.classList.toggle('hidden', !(conv.type === 'channel' && isAdmin));
   }
   updateMuteButtonUI();
+  const warningText = getTransportWarningText();
   if (conv.type === 'channel') {
     const displayName = conv.displayName || conv.name;
     chatAreaTitle.textContent = `# ${displayName}`;
     if (chatAreaDesc) chatAreaDesc.textContent = conv.description || '';
-    retentionNote.textContent = '⚠️ HTTP LAN · 암호화되지 않음 · 민감정보 공유 금지';
+    retentionNote.textContent = warningText;
     retentionNote.classList.remove('dm-warning');
     msgInput.placeholder = `# ${displayName}에 메시지 입력`;
     if (!conv.loaded && conv.channelId !== 1) {
@@ -2337,7 +2343,7 @@ function switchConversation(id) {
     const displayName = displayNickname(conv.name, conv.ipSuffix);
     chatAreaTitle.textContent = `💬 ${displayName}`;
     if (chatAreaDesc) chatAreaDesc.textContent = '';
-    retentionNote.textContent = '⚠️ HTTP LAN · 암호화되지 않음 · 민감정보 공유 금지';
+    retentionNote.textContent = warningText;
     retentionNote.classList.add('dm-warning');
     msgInput.placeholder = `${displayName}에게 DM 보내기`;
   }

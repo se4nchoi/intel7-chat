@@ -1,0 +1,23 @@
+# BambooChat LAN HTTPS Caddyfile Template
+# 
+# Instructions:
+# 1. Do not commit your secret VERCEL_API_TOKEN or real certificates to Git.
+# 2. Copy `.env.example` to `.env` and fill in `VERCEL_API_TOKEN`.
+# 3. Use a custom Caddy binary with `dns.providers.vercel` installed.
+
+{
+    admin 127.0.0.1:2019
+}
+
+chat.seanchoi.space {
+    tls {
+        dns vercel {$VERCEL_API_TOKEN}
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

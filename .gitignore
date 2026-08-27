@@ -19,3 +19,12 @@ bamboochat.json
 # OS
 .DS_Store
 Thumbs.db
+
+# Caddy & Secrets (HTTPS)
+.env
+*.pem
+*.key
+caddy/bin/
+caddy/data/
+caddy/config/
+caddy/Caddyfile

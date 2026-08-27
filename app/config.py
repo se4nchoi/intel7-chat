@@ -20,6 +20,9 @@ class RoomConfig:
     session_hours: int = 12
     registration_enabled: bool = True
     enrollment_code_hash: str = ""
+    transport_mode: str = "http"
+    public_hostname: str = "chat.seanchoi.space"
+    caddy_path: str = "caddy"
 
     @property
     def data_path(self) -> Path:

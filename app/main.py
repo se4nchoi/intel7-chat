@@ -106,6 +106,9 @@ def host_is_allowed(host_header: str) -> bool:
     hostname = hostname.casefold().rstrip(".")
     if hostname in EXPLICIT_ALLOWED_HOSTS or hostname == "localhost":
         return True
+    pub_host = getattr(CONFIG, "public_hostname", "").casefold().rstrip(".")
+    if pub_host and hostname == pub_host:
+        return True
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
@@ -265,8 +268,9 @@ async def disconnect_user(user_id: int, reason: str) -> None:
             pass
 
 def set_session_cookie(response: Response, raw_token: str, request: Request) -> None:
+    is_https = (request.url.scheme == "https") or (request.scope.get("scheme") == "https")
     response.set_cookie(SESSION_COOKIE, raw_token, max_age=CONFIG.session_hours*3600,
-        httponly=True, samesite="strict", secure=request.url.scheme=="https", path="/")
+        httponly=True, samesite="strict", secure=is_https, path="/")
 
 def connection_limit_reason(ip: str) -> str:
     if len(connected_clients)>=MAX_CONNECTIONS_TOTAL:
@@ -350,7 +354,8 @@ async def index(request: Request):
     return templates.TemplateResponse(request=request,name="index.html",context={
         "service_name":SERVICE_NAME,"max_message_len":MAX_CONTENT_LEN,
         "max_file_mb":MAX_UPLOAD_BYTES//(1024*1024),"max_files":MAX_ATTACHMENTS_PER_MESSAGE,
-        "registration_enabled":CONFIG.registration_enabled})
+        "registration_enabled":CONFIG.registration_enabled,
+        "is_https":request.url.scheme=="https"})
 
 @app.post("/api/auth/register")
 async def register(request: Request):
