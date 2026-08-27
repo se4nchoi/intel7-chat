@@ -237,11 +237,19 @@ class TestTraefikValidationAndFailSafe:
         with pytest.raises(ValueError):
             run.validate_hostname("")
 
+    def test_real_traefik_template_contains_delay_before_check(self):
+        tpl_path = Path("traefik/traefik.yml.template")
+        assert tpl_path.is_file()
+        content = tpl_path.read_text(encoding="utf-8")
+        assert "delayBeforeCheck: 60s" in content
+        assert "provider: vercel" in content
+        assert "1.1.1.1" not in content
+
     def test_dynamic_hostname_and_production_acme_rendered(self, tmp_path, monkeypatch):
         traefik_dir = tmp_path / "traefik"
         traefik_dir.mkdir()
         tpl_static = traefik_dir / "traefik.yml.template"
-        tpl_static.write_text("global:\n  checkNewVersion: false\n{ca_server_line}storage: \"{acme_storage}\"\n", encoding="utf-8")
+        tpl_static.write_text("global:\n  checkNewVersion: false\n{ca_server_line}storage: \"{acme_storage}\"\ndelayBeforeCheck: 60s\n", encoding="utf-8")
         tpl_dynamic = traefik_dir / "dynamic.yml.template"
         tpl_dynamic.write_text('http:\n  routers:\n    bamboochat:\n      rule: "Host(`{hostname}`)"\n', encoding="utf-8")
 
@@ -255,6 +263,7 @@ class TestTraefikValidationAndFailSafe:
         assert "Host(`custom.domain.test`)" in dynamic_content
         assert "{hostname}" not in dynamic_content
         assert "storage: \"traefik/data/acme.json\"" in static_content
+        assert "delayBeforeCheck: 60s" in static_content
         assert "acme-staging" not in static_content
         # Generated configs must NEVER contain secrets
         assert "VERCEL_API_TOKEN" not in dynamic_content
@@ -264,7 +273,7 @@ class TestTraefikValidationAndFailSafe:
         traefik_dir = tmp_path / "traefik"
         traefik_dir.mkdir()
         tpl_static = traefik_dir / "traefik.yml.template"
-        tpl_static.write_text("acme:\n  {ca_server_line}storage: \"{acme_storage}\"\n", encoding="utf-8")
+        tpl_static.write_text("acme:\n  {ca_server_line}storage: \"{acme_storage}\"\ndelayBeforeCheck: 60s\n", encoding="utf-8")
         tpl_dynamic = traefik_dir / "dynamic.yml.template"
         tpl_dynamic.write_text('Host(`{hostname}`)', encoding="utf-8")
 
@@ -275,6 +284,7 @@ class TestTraefikValidationAndFailSafe:
         static_content = traefik_yml.read_text(encoding="utf-8")
         assert "acme-staging-v02.api.letsencrypt.org" in static_content
         assert "storage: \"traefik/data/acme-staging.json\"" in static_content
+        assert "delayBeforeCheck: 60s" in static_content
 
     def test_port_conflicts_fail_preflight(self, monkeypatch):
         fake_bin = Path("fake_traefik.exe")

@@ -31,3 +31,4 @@ certificatesResolvers:
       {ca_server_line}storage: "{acme_storage}"
       dnsChallenge:
         provider: vercel
+        delayBeforeCheck: 60s

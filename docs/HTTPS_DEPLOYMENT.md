@@ -131,7 +131,8 @@ DNS 장애, 토큰 만료, 또는 오프라인 폐쇄망 환경 운영 시 언�
   IIS 또는 다른 웹서버가 포트를 점유하고 있는지 확인하세요 (`netstat -ano | findstr :443` 또는 `:80`).
 - **`Traefik이 제한 시간(5초) 내에 포트 443을 개방하지 못했습니다.`**:
   Traefik 프로세스 구동 권한 또는 포트 바인딩 충돌을 확인하세요.
-- **`유효한 VERCEL_API_TOKEN이 필요합니다.`**:
-  `.env` 파일에 유효한 Vercel Personal Access Token이 입력되어 있는지 확인하세요.
+- **`DNS-01 챌린지 전파 지연 (외부 DNS 53 포트 차단 환경)`**:
+  교실이나 연구실 사설망에서 외부 DNS 포트(`53`)로의 직접 아웃바운드 UDP/TCP 통신이 차단된 경우, Traefik 설정 템플릿에 `delayBeforeCheck: 60s`가 기본 설정되어 있어 Vercel TXT 레코드 생성 후 60초 대기 후 ACME 검증을 진행합니다.
+  - 인증서 발급 테스트 시에는 반드시 `python run.py --https --acme-staging`으로 먼저 검증하여 Let's Encrypt Production Rate Limit을 방지하세요.
 - **`HTTPS를 시작하지 못했습니다...` 에러 발생 시**:
   BambooChat은 보안을 위해 자동으로 HTTP로 다운그레이드하지 않습니다. 임시 운영이 급할 경우 `python run.py --http-lan`을 직접 지정하세요.
