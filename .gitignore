@@ -20,11 +20,17 @@ bamboochat.json
 .DS_Store
 Thumbs.db
 
-# Caddy & Secrets (HTTPS)
+# Secrets & TLS
 .env
 *.pem
 *.key
-caddy/bin/
-caddy/data/
-caddy/config/
-caddy/Caddyfile
+
+# Binaries
+*.exe
+caddy/
+
+# Traefik (HTTPS)
+traefik/bin/
+traefik/data/
+traefik/traefik.yml
+traefik/dynamic.yml

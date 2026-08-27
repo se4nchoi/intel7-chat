@@ -1,6 +1,5 @@
-"""Tests for Reversible LAN HTTPS Foundation."""
+"""Tests for Reversible LAN HTTPS Foundation with Traefik."""
 import json
-import socket
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -44,6 +43,21 @@ class TestConfigAndCLI:
         assert loaded.server_name == "구버전 채팅방"
         assert loaded.transport_mode == "http"
         assert loaded.public_hostname == "chat.seanchoi.space"
+        assert loaded.traefik_path == ""
+
+    def test_legacy_config_with_caddy_path_loads_cleanly(self, tmp_path):
+        legacy_file = tmp_path / "caddy_bamboochat.json"
+        legacy_data = {
+            "server_name": "이전 채팅방",
+            "caddy_path": "caddy/bin/caddy.exe",
+            "transport_mode": "https"
+        }
+        legacy_file.write_text(json.dumps(legacy_data), encoding="utf-8")
+
+        loaded = load_config(legacy_file)
+        assert loaded.server_name == "이전 채팅방"
+        assert loaded.transport_mode == "https"
+        assert not hasattr(loaded, "caddy_path") or "caddy_path" not in RoomConfig.__dataclass_fields__
 
     def test_config_save_and_load_roundtrip(self, tmp_path):
         cfg_file = tmp_path / "custom_config.json"
@@ -51,13 +65,13 @@ class TestConfigAndCLI:
             server_name="테스트 방",
             transport_mode="https",
             public_hostname="chat.seanchoi.space",
-            caddy_path="caddy/bin/caddy.exe"
+            traefik_path="traefik/bin/traefik.exe"
         )
         save_config(cfg, cfg_file)
         loaded = load_config(cfg_file)
         assert loaded.transport_mode == "https"
         assert loaded.public_hostname == "chat.seanchoi.space"
-        assert loaded.caddy_path == "caddy/bin/caddy.exe"
+        assert loaded.traefik_path == "traefik/bin/traefik.exe"
 
     def test_cli_flags_mutually_exclusive(self):
         with pytest.raises(SystemExit):
@@ -110,64 +124,77 @@ class TestUIAndTemplateRendering:
         assert '<span id="retention-note" class="retention-note">⚠️ HTTP LAN · 암호화되지 않음 · 민감정보 공유 금지</span>' in html
 
 
-class TestCaddyValidationAndFailSafe:
-    def test_caddy_validation_fails_without_vercel_module(self, tmp_path):
-        caddy_bin = tmp_path / "mock_caddy.exe"
-        caddy_bin.touch()
-        config = RoomConfig(transport_mode="https")
+class TestTraefikValidationAndFailSafe:
+    def test_find_traefik_binary_ignores_directories(self, tmp_path, monkeypatch):
+        dir_traefik = tmp_path / "traefik"
+        dir_traefik.mkdir()
+        cfg = RoomConfig(traefik_path=str(dir_traefik))
+        monkeypatch.setattr("shutil.which", lambda cmd: None)
 
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="standard.modules.only\n")
-            with pytest.raises(RuntimeError) as exc_info:
-                run.validate_caddy_environment(caddy_bin, config)
-            assert "dns.providers.vercel" in str(exc_info.value)
+        found = run.find_traefik_binary(cfg)
+        assert found is None or found.is_file()
+        if found:
+            assert not found.is_dir()
 
-    def test_https_mode_fails_hard_without_caddy_binary(self, monkeypatch):
-        monkeypatch.setattr(run, "find_caddy_binary", lambda cfg: None)
+    def test_https_mode_fails_hard_without_traefik_binary(self, monkeypatch):
+        monkeypatch.setattr(run, "find_traefik_binary", lambda cfg: None)
         with pytest.raises(SystemExit) as exc_info:
             with patch("sys.argv", ["run.py", "--https"]):
                 run.main()
         assert exc_info.value.code == 1
 
-    def test_find_caddy_binary_ignores_directories(self, tmp_path, monkeypatch):
-        # Create a directory named 'caddy'
-        dir_caddy = tmp_path / "caddy"
-        dir_caddy.mkdir()
-        cfg = RoomConfig(caddy_path=str(dir_caddy))
-        monkeypatch.setattr("shutil.which", lambda cmd: None)
+    def test_read_vercel_token_from_env_file_without_leak(self, tmp_path, monkeypatch):
+        env_file = tmp_path / ".env"
+        env_file.write_text("# Comment line\n\nVERCEL_API_TOKEN=secret_token_12345\n", encoding="utf-8")
+        monkeypatch.delenv("VERCEL_API_TOKEN", raising=False)
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in (".env", "traefik") else Path(*args))
 
-        found = run.find_caddy_binary(cfg)
-        assert found is None or found.is_file()
-        if found:
-            assert not found.is_dir()
+        token = run.read_vercel_token()
+        assert token == "secret_token_12345"
 
-    def test_dynamic_hostname_rendered_in_caddyfile(self, tmp_path, monkeypatch):
-        caddy_bin = tmp_path / "caddy.exe"
-        caddy_bin.touch()
-        caddy_dir = tmp_path / "caddy"
-        caddy_dir.mkdir()
-        template = caddy_dir / "Caddyfile.template"
-        template.write_text("{hostname} {\n  reverse_proxy 127.0.0.1:8000\n}\n", encoding="utf-8")
+    def test_read_vercel_token_rejects_missing_or_placeholder(self, tmp_path, monkeypatch):
+        env_file = tmp_path / ".env"
+        env_file.write_text("VERCEL_API_TOKEN=your_vercel_personal_access_token_here\n", encoding="utf-8")
+        monkeypatch.delenv("VERCEL_API_TOKEN", raising=False)
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in (".env", "traefik") else Path(*args))
+
+        with pytest.raises(RuntimeError) as exc_info:
+            run.read_vercel_token()
+        assert "유효한 VERCEL_API_TOKEN이 필요합니다" in str(exc_info.value)
+
+    def test_validate_hostname_syntax(self):
+        run.validate_hostname("chat.seanchoi.space")
+        run.validate_hostname("sub-domain.example.com")
+        run.validate_hostname("localhost")
+
+        with pytest.raises(ValueError):
+            run.validate_hostname("chat.seanchoi.space; injection")
+        with pytest.raises(ValueError):
+            run.validate_hostname("host`with`backticks")
+        with pytest.raises(ValueError):
+            run.validate_hostname("")
+
+    def test_dynamic_hostname_rendered_in_traefik_config(self, tmp_path, monkeypatch):
+        traefik_dir = tmp_path / "traefik"
+        traefik_dir.mkdir()
+        tpl_static = traefik_dir / "traefik.yml.template"
+        tpl_static.write_text("global:\n  checkNewVersion: false\n", encoding="utf-8")
+        tpl_dynamic = traefik_dir / "dynamic.yml.template"
+        tpl_dynamic.write_text('http:\n  routers:\n    bamboochat:\n      rule: "Host(`{hostname}`)"\n', encoding="utf-8")
 
         cfg = RoomConfig(public_hostname="custom.domain.test")
-        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in ("caddy", ".env") else Path(*args))
-        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": False)
-        monkeypatch.setenv("VERCEL_API_TOKEN", "mock_token")
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in ("traefik", ".env") else Path(*args))
 
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="dns.providers.vercel\n")
-            caddyfile_path, _ = run.validate_caddy_environment(caddy_bin, cfg)
-            content = caddyfile_path.read_text(encoding="utf-8")
-            assert "custom.domain.test" in content
-            assert "{hostname}" not in content
+        traefik_yml, dynamic_yml = run.generate_traefik_configuration(cfg)
+        dynamic_content = dynamic_yml.read_text(encoding="utf-8")
+        assert "Host(`custom.domain.test`)" in dynamic_content
+        assert "{hostname}" not in dynamic_content
 
     def test_data_integrity_preserved_across_transport_modes(self):
-        # Create user and message in HTTPS mode
         u = database.create_user("student1", "hash123")
         msg = database.save_message("student1", "안녕하세요", user_id=u["id"], channel_id=1)
         assert msg["content"] == "안녕하세요"
 
-        # Read back database unchanged
         with database.get_connection() as conn:
             row = conn.execute("SELECT * FROM messages WHERE id=?", (int(msg["message_id"].replace("public:", "")),)).fetchone()
             assert row["content"] == "안녕하세요"

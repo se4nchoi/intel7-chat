@@ -1,0 +1,36 @@
+# BambooChat Static Traefik v3 Configuration Template
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+api:
+  dashboard: false
+
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+  websecure:
+    address: ":443"
+
+providers:
+  file:
+    filename: "traefik/dynamic.yml"
+    watch: false
+
+certificatesResolvers:
+  vercel:
+    acme:
+      storage: "traefik/data/acme.json"
+      dnsChallenge:
+        provider: vercel
+        resolvers:
+          - "1.1.1.1:53"
+          - "8.8.8.8:53"

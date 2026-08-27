@@ -22,7 +22,7 @@ class RoomConfig:
     enrollment_code_hash: str = ""
     transport_mode: str = "http"
     public_hostname: str = "chat.seanchoi.space"
-    caddy_path: str = ""
+    traefik_path: str = ""
 
     @property
     def data_path(self) -> Path:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -37,9 +38,46 @@ def is_port_in_use(port: int, host: str = "0.0.0.0") -> bool:
         except OSError:
             return True
 
-def find_caddy_binary(config: RoomConfig) -> Optional[Path]:
-    if getattr(config, "caddy_path", None):
-        custom = Path(config.caddy_path)
+def validate_hostname(hostname: str) -> None:
+    """Validates that hostname is a syntactically valid DNS name."""
+    if not hostname or len(hostname) > 253:
+        raise ValueError(f"유효하지 않은 호스트명 길이입니다: {hostname}")
+    # Regex check: DNS label characters only (alphanumeric and hyphens, separated by dots)
+    label_regex = r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
+    labels = hostname.rstrip(".").split(".")
+    if not all(re.match(label_regex, label) for label in labels):
+        raise ValueError(f"유효하지 않은 호스트명 형식입니다: {hostname}")
+
+def read_vercel_token() -> str:
+    """Reads VERCEL_API_TOKEN from environment or .env without leaking."""
+    token = os.getenv("VERCEL_API_TOKEN", "").strip()
+    if not token or token.startswith("your_vercel_"):
+        env_file = Path(".env")
+        if env_file.is_file():
+            try:
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" in line:
+                        k, _, v = line.partition("=")
+                        if k.strip() == "VERCEL_API_TOKEN":
+                            token = v.strip().strip("'\"")
+                            break
+            except Exception as exc:
+                raise RuntimeError(f".env 파일 읽기 중 오류 발생: {exc}") from exc
+
+    if not token or token.startswith("your_vercel_") or token.startswith("your_actual_"):
+        raise RuntimeError(
+            "유효한 VERCEL_API_TOKEN이 필요합니다.\n"
+            "'.env.example'을 '.env'로 복사하고 Vercel Personal Access Token을 설정하세요."
+        )
+    return token
+
+def find_traefik_binary(config: RoomConfig) -> Optional[Path]:
+    """Finds a valid Traefik executable file."""
+    if getattr(config, "traefik_path", None):
+        custom = Path(config.traefik_path)
         if custom.is_file():
             return custom.resolve()
         if custom.with_suffix(".exe").is_file():
@@ -47,86 +85,47 @@ def find_caddy_binary(config: RoomConfig) -> Optional[Path]:
 
     # Check local workspace paths (must be files, never directories)
     local_candidates = [
-        Path("caddy/bin/caddy.exe"),
-        Path("caddy/bin/caddy"),
-        Path("caddy/caddy.exe"),
-        Path("caddy/caddy"),
-        Path("caddy.exe"),
+        Path("traefik/bin/traefik.exe"),
+        Path("traefik/bin/traefik"),
+        Path("traefik/traefik.exe"),
+        Path("traefik/traefik"),
+        Path("traefik.exe"),
     ]
     for cand in local_candidates:
         if cand.is_file():
             return cand.resolve()
 
-    which = shutil.which("caddy")
+    which = shutil.which("traefik")
     if which and Path(which).is_file():
         return Path(which).resolve()
     return None
 
-def validate_caddy_environment(caddy_bin: Path, config: RoomConfig) -> Tuple[Path, Path]:
-    """Validates Caddy binary, Vercel DNS-01 module, Caddyfile, and environment."""
-    # 1. Module verification
-    try:
-        mod_check = subprocess.run(
-            [str(caddy_bin), "list-modules"],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        if "dns.providers.vercel" not in mod_check.stdout:
-            raise RuntimeError(
-                "Caddy에 'dns.providers.vercel' 모듈이 포함되어 있지 않습니다.\n"
-                "다음 명령으로 Vercel DNS 모듈이 포함된 Caddy를 빌드하세요:\n"
-                "  xcaddy build --with github.com/caddy-dns/vercel\n"
-                "빌드된 바이너리를 PATH 또는 caddy/bin/caddy.exe 에 배치하세요."
-            )
-    except subprocess.SubprocessError as exc:
-        raise RuntimeError(f"Caddy 모듈 확인 중 오류가 발생했습니다: {exc}") from exc
+def generate_traefik_configuration(config: RoomConfig) -> Tuple[Path, Path]:
+    """Validates hostname and renders Traefik static and dynamic configuration."""
+    validate_hostname(config.public_hostname)
 
-    # 2. .env file verification
-    env_path = Path(".env").resolve()
-    if not env_path.exists():
-        if not os.getenv("VERCEL_API_TOKEN"):
-            raise RuntimeError(
-                "HTTPS 모드 시작을 위해 '.env' 파일 또는 VERCEL_API_TOKEN 환경 변수가 필요합니다.\n"
-                "'.env.example'을 '.env'로 복사하고 VERCEL_API_TOKEN을 입력하세요."
-            )
-        # Create minimal .env from current environment if absent
-        token = os.getenv("VERCEL_API_TOKEN", "")
-        env_path.write_text(f"VERCEL_API_TOKEN={token}\n", encoding="utf-8")
+    traefik_dir = Path("traefik").resolve()
+    data_dir = traefik_dir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
 
-    # 3. Caddyfile verification & dynamic hostname rendering
-    caddy_dir = Path("caddy").resolve()
-    caddy_dir.mkdir(parents=True, exist_ok=True)
-    caddyfile_path = caddy_dir / "Caddyfile"
-    template_path = caddy_dir / "Caddyfile.template"
+    traefik_yml = traefik_dir / "traefik.yml"
+    dynamic_yml = traefik_dir / "dynamic.yml"
+    traefik_tpl = traefik_dir / "traefik.yml.template"
+    dynamic_tpl = traefik_dir / "dynamic.yml.template"
 
-    if template_path.is_file():
-        content = template_path.read_text(encoding="utf-8").replace("{hostname}", config.public_hostname)
-        caddyfile_path.write_text(content, encoding="utf-8")
-    elif not caddyfile_path.is_file():
-        raise RuntimeError(f"Caddyfile 템플릿을 찾을 수 없습니다: {template_path}")
+    if not traefik_tpl.is_file():
+        raise RuntimeError(f"Traefik 정적 설정 템플릿을 찾을 수 없습니다: {traefik_tpl}")
+    if not dynamic_tpl.is_file():
+        raise RuntimeError(f"Traefik 동적 설정 템플릿을 찾을 수 없습니다: {dynamic_tpl}")
 
-    # 4. Config syntax validation with --envfile
-    try:
-        val_check = subprocess.run(
-            [str(caddy_bin), "validate", "--config", str(caddyfile_path), "--envfile", str(env_path)],
-            capture_output=True,
-            text=True
-        )
-        if val_check.returncode != 0:
-            raise RuntimeError(f"Caddyfile 유효성 검증 실패:\n{val_check.stderr or val_check.stdout}")
-    except subprocess.SubprocessError as exc:
-        raise RuntimeError(f"Caddy 설정 유효성 검증 실행 실패: {exc}") from exc
+    # Write static traefik.yml
+    traefik_yml.write_text(traefik_tpl.read_text(encoding="utf-8"), encoding="utf-8")
 
-    # 5. Port availability checks
-    if is_port_in_use(443):
-        raise RuntimeError("HTTPS 포트 443이 이미 다른 프로세스에 의해 사용 중입니다.")
-    if is_port_in_use(8000, "127.0.0.1"):
-        raise RuntimeError("백엔드 포트 8000 (127.0.0.1)이 이미 사용 중입니다.")
-    if is_port_in_use(80):
-        print("⚠️ 경고: 포트 80이 이미 사용 중입니다. HTTP -> HTTPS 자동 리다이렉트가 제한될 수 있습니다.")
+    # Render dynamic.yml with public_hostname substituted
+    dynamic_content = dynamic_tpl.read_text(encoding="utf-8").replace("{hostname}", config.public_hostname)
+    dynamic_yml.write_text(dynamic_content, encoding="utf-8")
 
-    return caddyfile_path, env_path
+    return traefik_yml, dynamic_yml
 
 def first_run(config_path: Path) -> RoomConfig:
     from app.database import configure_storage, create_user, init_db
@@ -136,7 +135,7 @@ def first_run(config_path: Path) -> RoomConfig:
     data_dir = Path(prompt("데이터 저장 폴더", str(Path.home() / "BambooChatData"))).expanduser().resolve()
 
     print("\n운영 모드 선택:")
-    print("  1: HTTPS (권장 - chat.seanchoi.space / Caddy 역방향 프록시)")
+    print("  1: HTTPS (권장 - chat.seanchoi.space / Traefik 역방향 프록시)")
     print("  2: HTTP LAN (암호화되지 않은 직접 LAN 접속)")
     mode_choice = prompt("선택 (1 또는 2)", "1")
     transport_mode = "https" if mode_choice in ("1", "https", "HTTPS") else "http"
@@ -193,7 +192,7 @@ def main() -> None:
 
     transport_group = parser.add_mutually_exclusive_group()
     transport_group.add_argument("--https", action="store_true",
-                                help="HTTPS 보안 모드로 서버를 시작합니다 (Caddy 프록시 및 포트 443 필수).")
+                                help="HTTPS 보안 모드로 서버를 시작합니다 (Traefik 프록시 및 포트 443 필수).")
     transport_group.add_argument("--http-lan", action="store_true",
                                 help="암호화되지 않은 HTTP LAN 모드로 서버를 시작합니다.")
 
@@ -246,55 +245,72 @@ def main() -> None:
     else:
         selected_mode = getattr(config, "transport_mode", "http")
 
-    caddy_proc: Optional[subprocess.Popen] = None
+    traefik_proc: Optional[subprocess.Popen] = None
 
     if selected_mode == "https":
-        caddy_bin = find_caddy_binary(config)
-        if not caddy_bin:
-            print("\n❌ HTTPS를 시작하지 못했습니다: Caddy 실행 파일을 찾을 수 없습니다.")
-            print("  - Caddy를 PATH에 설치하거나 'caddy/bin/caddy.exe'에 배치하세요.")
+        traefik_bin = find_traefik_binary(config)
+        if not traefik_bin:
+            print("\n❌ HTTPS를 시작하지 못했습니다: Traefik 실행 파일을 찾을 수 없습니다.")
+            print("  - Traefik을 PATH에 설치하거나 'traefik/bin/traefik.exe'에 배치하세요.")
             print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
             sys.exit(1)
 
         try:
-            caddyfile_path, env_path = validate_caddy_environment(caddy_bin, config)
+            token = read_vercel_token()
+            traefik_yml, _ = generate_traefik_configuration(config)
         except Exception as exc:
             print(f"\n❌ HTTPS를 시작하지 못했습니다: {exc}")
             print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
             sys.exit(1)
 
+        # Port availability checks
+        if is_port_in_use(443):
+            print("\n❌ HTTPS를 시작하지 못했습니다: 포트 443이 이미 다른 프로세스에 의해 사용 중입니다.")
+            print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
+            sys.exit(1)
+        if is_port_in_use(8000, "127.0.0.1"):
+            print("\n❌ HTTPS를 시작하지 못했습니다: 백엔드 포트 8000 (127.0.0.1)이 이미 사용 중입니다.")
+            print("  - 암호화되지 않은 LAN 모드가 필요한 경우 --http-lan을 명시적으로 사용하세요.\n")
+            sys.exit(1)
+        if is_port_in_use(80):
+            print("⚠️ 경고: 포트 80이 이미 사용 중입니다. HTTP -> HTTPS 자동 리다이렉트가 제한될 수 있습니다.")
+
         print("\n===========================================================")
         print(f"BambooChat 서버 시작 [{config.server_name} · 🔒 HTTPS 보안 모드]")
         print(f"클라이언트 접속 주소: https://{config.public_hostname}")
         print("백엔드 바인드: 127.0.0.1:8000 (루프백 전용)")
-        print(f"리버스 프록시: Caddy ({caddy_bin})")
+        print(f"리버스 프록시: Traefik ({traefik_bin})")
         print(f"데이터 저장: {config.data_path}")
         print("===========================================================\n")
 
-        # Start Caddy as managed child process
+        # Start Traefik as managed child process
         try:
-            caddy_proc = subprocess.Popen(
-                [str(caddy_bin), "run", "--config", str(caddyfile_path), "--envfile", str(env_path)]
+            proxy_env = os.environ.copy()
+            proxy_env["VERCEL_API_TOKEN"] = token
+            traefik_proc = subprocess.Popen(
+                [str(traefik_bin), f"--configFile={traefik_yml}"],
+                env=proxy_env
             )
-            # Bounded readiness check for Caddy
+
+            # Bounded readiness check for Traefik (check loopback 443 / process health)
             ready = False
             start_time = time.monotonic()
             while time.monotonic() - start_time < 5.0:
-                if caddy_proc.poll() is not None:
-                    print(f"❌ Caddy 프로세스가 즉시 종료되었습니다 (종료 코드: {caddy_proc.returncode}).")
+                if traefik_proc.poll() is not None:
+                    print(f"❌ Traefik 프로세스가 비정상 종료되었습니다 (종료 코드: {traefik_proc.returncode}).")
                     sys.exit(1)
                 try:
-                    with socket.create_connection(("127.0.0.1", 2019), timeout=0.2):
+                    with socket.create_connection(("127.0.0.1", 443), timeout=0.2):
                         ready = True
                         break
                 except OSError:
                     time.sleep(0.3)
 
-            if not ready and caddy_proc.poll() is not None:
-                print(f"❌ Caddy 프로세스가 시작되지 못했습니다 (종료 코드: {caddy_proc.returncode}).")
+            if not ready and traefik_proc.poll() is not None:
+                print(f"❌ Traefik 프로세스가 시작되지 못했습니다 (종료 코드: {traefik_proc.returncode}).")
                 sys.exit(1)
         except Exception as exc:
-            print(f"❌ Caddy 실행 실패: {exc}")
+            print(f"❌ Traefik 실행 실패: {exc}")
             sys.exit(1)
 
         try:
@@ -311,13 +327,13 @@ def main() -> None:
                 server_header=False,
             )
         finally:
-            if caddy_proc and caddy_proc.poll() is None:
-                print("\nCaddy 역방향 프록시를 종료합니다...")
-                caddy_proc.terminate()
+            if traefik_proc and traefik_proc.poll() is None:
+                print("\nTraefik 역방향 프록시를 종료합니다...")
+                traefik_proc.terminate()
                 try:
-                    caddy_proc.wait(timeout=3)
+                    traefik_proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    caddy_proc.kill()
+                    traefik_proc.kill()
 
     else:
         lan_ip = detect_lan_ip() if config.bind_host == "0.0.0.0" else config.bind_host
