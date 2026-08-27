@@ -28,15 +28,19 @@
 
 ## 2. 사전 준비 (Prerequisites)
 
-### 1) Vercel Personal Access Token 발급
+### 1) Vercel Personal Access Token 및 Team ID 설정
 1. [Vercel Dashboard](https://vercel.com/account/tokens)에서 새 Personal Access Token을 생성합니다. (도메인 DNS 권한이 있는 Personal Access Token이어야 합니다.)
-2. 프로젝트 루트의 `.env.example`을 복사하여 `.env` 파일을 생성하고 토큰을 입력합니다:
+2. (선택사항) 도메인이 개인 계정이 아닌 **Vercel Team**에 속해 있는 경우, Team ID를 확인합니다:
+   - **위치**: Vercel Dashboard $\to$ **Team Settings** $\to$ **General** $\to$ **Team ID** (형식: `team_...`)
+3. 프로젝트 루트의 `.env.example`을 복사하여 `.env` 파일을 생성하고 인증 정보를 입력합니다:
    ```bash
    cp .env.example .env
    ```
    `.env` 내용:
    ```env
    VERCEL_API_TOKEN=your_vercel_personal_access_token_here
+   # Vercel Team 소유 도메인인 경우에만 지정 (개인 계정은 생략 가능)
+   VERCEL_TEAM_ID=team_xxx
    ```
    *(주의: `.env` 파일과 `traefik/data/acme.json` 인증서는 `.gitignore`에 등록되어 저장소에 커밋되지 않습니다.)*
 

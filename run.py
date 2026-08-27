@@ -79,6 +79,31 @@ def read_vercel_token() -> str:
         )
     return token
 
+def read_vercel_team_id() -> Optional[str]:
+    """Reads optional VERCEL_TEAM_ID from environment or .env without leaking."""
+    team_id = os.getenv("VERCEL_TEAM_ID", "").strip()
+    if not team_id or team_id.startswith("team_xxx") or team_id.startswith("your_"):
+        env_file = Path(".env")
+        if env_file.is_file():
+            try:
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" in line:
+                        k, _, v = line.partition("=")
+                        if k.strip() == "VERCEL_TEAM_ID":
+                            val = v.strip().strip("'\"")
+                            if val and not val.startswith("team_xxx") and not val.startswith("your_"):
+                                team_id = val
+                            break
+            except Exception:
+                pass
+
+    if not team_id or team_id.startswith("team_xxx") or team_id.startswith("your_"):
+        return None
+    return team_id
+
 def find_traefik_binary(config: RoomConfig) -> Optional[Path]:
     """Finds a valid Traefik executable file."""
     if getattr(config, "traefik_path", None):
@@ -278,6 +303,7 @@ def main() -> None:
 
         try:
             token = read_vercel_token()
+            team_id = read_vercel_team_id()
             traefik_yml, _ = generate_traefik_configuration(config, acme_staging=args.acme_staging)
         except Exception as exc:
             print(f"\n❌ HTTPS를 시작하지 못했습니다: {exc}")
@@ -312,6 +338,8 @@ def main() -> None:
         try:
             proxy_env = os.environ.copy()
             proxy_env["VERCEL_API_TOKEN"] = token
+            if team_id:
+                proxy_env["VERCEL_TEAM_ID"] = team_id
             traefik_proc = subprocess.Popen(
                 [str(traefik_bin), f"--configFile={traefik_yml}"],
                 env=proxy_env

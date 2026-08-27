@@ -164,6 +164,58 @@ class TestTraefikValidationAndFailSafe:
             run.read_vercel_token()
         assert "유효한 VERCEL_API_TOKEN이 필요합니다" in str(exc_info.value)
 
+    def test_read_vercel_team_id_precedence_and_fallback(self, tmp_path, monkeypatch):
+        env_file = tmp_path / ".env"
+        env_file.write_text("VERCEL_API_TOKEN=tok123\nVERCEL_TEAM_ID=team_env_file_123\n", encoding="utf-8")
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in (".env", "traefik") else Path(*args))
+
+        # 1. Fallback to .env file when environment variable is not set
+        monkeypatch.delenv("VERCEL_TEAM_ID", raising=False)
+        assert run.read_vercel_team_id() == "team_env_file_123"
+
+        # 2. Environment variable takes precedence over .env file
+        monkeypatch.setenv("VERCEL_TEAM_ID", "team_override_456")
+        assert run.read_vercel_team_id() == "team_override_456"
+
+    def test_read_vercel_team_id_optional_absence(self, tmp_path, monkeypatch):
+        # Absent in both env and .env
+        env_file = tmp_path / ".env"
+        env_file.write_text("VERCEL_API_TOKEN=tok123\n", encoding="utf-8")
+        monkeypatch.delenv("VERCEL_TEAM_ID", raising=False)
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in (".env", "traefik") else Path(*args))
+        assert run.read_vercel_team_id() is None
+
+        # Placeholder in .env is treated as absent
+        env_file.write_text("VERCEL_API_TOKEN=tok123\nVERCEL_TEAM_ID=team_xxx\n", encoding="utf-8")
+        assert run.read_vercel_team_id() is None
+
+    def test_traefik_child_process_receives_team_id(self, tmp_path, monkeypatch):
+        fake_bin = Path("fake_traefik.exe")
+        monkeypatch.setattr(run, "find_traefik_binary", lambda cfg: fake_bin)
+        monkeypatch.setattr(run, "read_vercel_token", lambda: "mock_tok")
+        monkeypatch.setattr(run, "read_vercel_team_id", lambda: "team_test_999")
+        monkeypatch.setattr(run, "generate_traefik_configuration", lambda cfg, acme_staging=False: (Path("traefik.yml"), Path("dynamic.yml")))
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": False)
+
+        captured_env = {}
+
+        def mock_popen(cmd, env=None, **kwargs):
+            nonlocal captured_env
+            captured_env = env or {}
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+            return mock_proc
+
+        monkeypatch.setattr("subprocess.Popen", mock_popen)
+        monkeypatch.setattr("socket.create_connection", MagicMock())
+        monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
+
+        with patch("sys.argv", ["run.py", "--https"]):
+            run.main()
+
+        assert captured_env.get("VERCEL_API_TOKEN") == "mock_tok"
+        assert captured_env.get("VERCEL_TEAM_ID") == "team_test_999"
+
     def test_validate_hostname_syntax(self):
         assert run.validate_hostname("chat.seanchoi.space") == "chat.seanchoi.space"
         assert run.validate_hostname("sub-domain.example.com") == "sub-domain.example.com"
