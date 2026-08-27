@@ -185,23 +185,25 @@ class TestTraefikValidationAndFailSafe:
         with pytest.raises(ValueError):
             run.validate_hostname("")
 
-    def test_dynamic_hostname_rendered_in_traefik_config(self, tmp_path, monkeypatch):
+    def test_dynamic_hostname_and_production_acme_rendered(self, tmp_path, monkeypatch):
         traefik_dir = tmp_path / "traefik"
         traefik_dir.mkdir()
         tpl_static = traefik_dir / "traefik.yml.template"
-        tpl_static.write_text("global:\n  checkNewVersion: false\n{ca_server_line}", encoding="utf-8")
+        tpl_static.write_text("global:\n  checkNewVersion: false\n{ca_server_line}storage: \"{acme_storage}\"\n", encoding="utf-8")
         tpl_dynamic = traefik_dir / "dynamic.yml.template"
         tpl_dynamic.write_text('http:\n  routers:\n    bamboochat:\n      rule: "Host(`{hostname}`)"\n', encoding="utf-8")
 
         cfg = RoomConfig(public_hostname="custom.domain.test", acme_ca="production")
         monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in ("traefik", ".env") else Path(*args))
 
-        traefik_yml, dynamic_yml = run.generate_traefik_configuration(cfg)
+        traefik_yml, dynamic_yml = run.generate_traefik_configuration(cfg, acme_staging=False)
         dynamic_content = dynamic_yml.read_text(encoding="utf-8")
         static_content = traefik_yml.read_text(encoding="utf-8")
 
         assert "Host(`custom.domain.test`)" in dynamic_content
         assert "{hostname}" not in dynamic_content
+        assert "storage: \"traefik/data/acme.json\"" in static_content
+        assert "acme-staging" not in static_content
         # Generated configs must NEVER contain secrets
         assert "VERCEL_API_TOKEN" not in dynamic_content
         assert "VERCEL_API_TOKEN" not in static_content
@@ -210,7 +212,7 @@ class TestTraefikValidationAndFailSafe:
         traefik_dir = tmp_path / "traefik"
         traefik_dir.mkdir()
         tpl_static = traefik_dir / "traefik.yml.template"
-        tpl_static.write_text("acme:\n  {ca_server_line}storage: acme.json\n", encoding="utf-8")
+        tpl_static.write_text("acme:\n  {ca_server_line}storage: \"{acme_storage}\"\n", encoding="utf-8")
         tpl_dynamic = traefik_dir / "dynamic.yml.template"
         tpl_dynamic.write_text('Host(`{hostname}`)', encoding="utf-8")
 
@@ -220,6 +222,7 @@ class TestTraefikValidationAndFailSafe:
         traefik_yml, _ = run.generate_traefik_configuration(cfg, acme_staging=True)
         static_content = traefik_yml.read_text(encoding="utf-8")
         assert "acme-staging-v02.api.letsencrypt.org" in static_content
+        assert "storage: \"traefik/data/acme-staging.json\"" in static_content
 
     def test_port_conflicts_fail_preflight(self, monkeypatch):
         fake_bin = Path("fake_traefik.exe")

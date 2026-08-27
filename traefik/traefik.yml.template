@@ -28,7 +28,7 @@ providers:
 certificatesResolvers:
   vercel:
     acme:
-      {ca_server_line}storage: "traefik/data/acme.json"
+      {ca_server_line}storage: "{acme_storage}"
       dnsChallenge:
         provider: vercel
         resolvers:

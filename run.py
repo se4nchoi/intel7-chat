@@ -123,14 +123,20 @@ def generate_traefik_configuration(config: RoomConfig, acme_staging: bool = Fals
     if not dynamic_tpl.is_file():
         raise RuntimeError(f"Traefik 동적 설정 템플릿을 찾을 수 없습니다: {dynamic_tpl}")
 
-    # Render static traefik.yml with ACME CA server configuration
+    # Render static traefik.yml with ACME CA server and storage configuration
     is_staging = acme_staging or getattr(config, "acme_ca", "production").lower() == "staging"
     if is_staging:
         ca_server_line = 'caServer: "https://acme-staging-v02.api.letsencrypt.org/directory"\n      '
+        acme_storage = "traefik/data/acme-staging.json"
     else:
         ca_server_line = ""
+        acme_storage = "traefik/data/acme.json"
 
-    static_content = traefik_tpl.read_text(encoding="utf-8").replace("{ca_server_line}", ca_server_line)
+    static_content = (
+        traefik_tpl.read_text(encoding="utf-8")
+        .replace("{ca_server_line}", ca_server_line)
+        .replace("{acme_storage}", acme_storage)
+    )
     traefik_yml.write_text(static_content, encoding="utf-8")
 
     # Render dynamic.yml with normalized public_hostname substituted
