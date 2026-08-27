@@ -1,6 +1,13 @@
 # BambooChat Reversible LAN HTTPS Deployment Guide (with Traefik)
 
-이 문서는 BambooChat을 교실/연구실 사설 LAN 환경에서 **HTTPS (`https://chat.seanchoi.space`)**로 안전하게 배포하고, 필요 시 언제든지 **HTTP LAN (`--http-lan`)**으로 무손실 롤백하는 방법을 설명합니다.
+> [!NOTE]
+> **현재 운영 상태 안내 (Current Operating Status)**
+> - **기본/현재 교실 운영 모드**: `python run.py --http-lan` (안정적인 사설 LAN 평문 통신)
+> - **HTTPS / Traefik 모드**: 기술적으로 완전 구현되어 보존되어 있으나, 현재 **보류(Deferred)** 상태입니다.
+> - **알려진 환경 제약**: 일부 교실/연구실 사설망 환경에서 외부 DNS(포트 53) 직접 질의가 차단/타임아웃되어 DNS-01 검증 대기가 길어질 수 있습니다.
+> - **향후 재검증 시 주의사항**:
+>   1. 프로덕션 인증서 발급 실패/재시도로 인한 Let's Encrypt Rate Limit을 방지하기 위해, 반드시 `--acme-staging`으로 먼저 검증하세요. (Staging 인증서는 브라우저에서 신뢰되지 않는 가짜 인증서(Fake LE)로 표시되는 것이 정상입니다.)
+>   2. 기존 데이터베이스(`chat.db`)와 업로드 파일은 HTTPS와 HTTP LAN 모드 간에 100% 동일하게 공유되므로, HTTP 롤백 시 데이터를 복제하거나 마이그레이션할 필요가 전혀 없습니다.
 
 ---
 
@@ -70,7 +77,7 @@ Traefik 표준 바이너리는 Lego의 Vercel DNS-01 프로바이더를 기본 �
 ## 3. 서버 실행 및 단계별 검증
 
 ### 1단계: Staging CA로 안전하게 사전 테스트 (`--acme-staging`)
-Let's Encrypt Production Rate Limit을 피하기 위해 최초 검증 시에는 Staging 엔드포인트를 사용할 수 있습니다:
+Let's Encrypt Production Rate Limit을 피하기 위해 최초 검증 시에는 Staging 엔드포인트를 사용합니다:
 ```bash
 python run.py --https --acme-staging
 ```
