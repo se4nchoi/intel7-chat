@@ -10,7 +10,7 @@
 ```text
 클라이언트 (교실 PC / 모바일)
   │
-  ├─> https://chat.seanchoi.space:443 (Let's Encrypt / ZeroSSL via Vercel DNS-01)
+  ├─> https://some.vercelhostname.com:443 (Let's Encrypt / ZeroSSL via DNS)
   │     └─ Caddy 역방향 프록시 (포트 443 & 포트 80 리다이렉트)
   │           └─ X-Forwarded-For / X-Forwarded-Proto 전달 (루프백 한정 신뢰)
   │

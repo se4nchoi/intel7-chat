@@ -4,7 +4,6 @@ import argparse
 import getpass
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -41,20 +40,25 @@ def is_port_in_use(port: int, host: str = "0.0.0.0") -> bool:
 def find_caddy_binary(config: RoomConfig) -> Optional[Path]:
     if getattr(config, "caddy_path", None):
         custom = Path(config.caddy_path)
-        if custom.exists():
+        if custom.is_file():
             return custom.resolve()
-    # Check local workspace paths
+        if custom.with_suffix(".exe").is_file():
+            return custom.with_suffix(".exe").resolve()
+
+    # Check local workspace paths (must be files, never directories)
     local_candidates = [
         Path("caddy/bin/caddy.exe"),
         Path("caddy/bin/caddy"),
         Path("caddy/caddy.exe"),
         Path("caddy/caddy"),
+        Path("caddy.exe"),
     ]
     for cand in local_candidates:
-        if cand.exists():
+        if cand.is_file():
             return cand.resolve()
+
     which = shutil.which("caddy")
-    if which:
+    if which and Path(which).is_file():
         return Path(which).resolve()
     return None
 
@@ -90,16 +94,17 @@ def validate_caddy_environment(caddy_bin: Path, config: RoomConfig) -> Tuple[Pat
         token = os.getenv("VERCEL_API_TOKEN", "")
         env_path.write_text(f"VERCEL_API_TOKEN={token}\n", encoding="utf-8")
 
-    # 3. Caddyfile verification
+    # 3. Caddyfile verification & dynamic hostname rendering
     caddy_dir = Path("caddy").resolve()
     caddy_dir.mkdir(parents=True, exist_ok=True)
     caddyfile_path = caddy_dir / "Caddyfile"
-    if not caddyfile_path.exists():
-        template_path = caddy_dir / "Caddyfile.template"
-        if template_path.exists():
-            caddyfile_path.write_text(template_path.read_text(encoding="utf-8"), encoding="utf-8")
-        else:
-            raise RuntimeError(f"Caddyfile을 찾을 수 없습니다: {caddyfile_path}")
+    template_path = caddy_dir / "Caddyfile.template"
+
+    if template_path.is_file():
+        content = template_path.read_text(encoding="utf-8").replace("{hostname}", config.public_hostname)
+        caddyfile_path.write_text(content, encoding="utf-8")
+    elif not caddyfile_path.is_file():
+        raise RuntimeError(f"Caddyfile 템플릿을 찾을 수 없습니다: {template_path}")
 
     # 4. Config syntax validation with --envfile
     try:
@@ -129,7 +134,7 @@ def first_run(config_path: Path) -> RoomConfig:
     print("설정 파일에는 비밀번호 원문이 저장되지 않습니다.\n")
     room_name = prompt("채팅방 이름", "인텔7기 대나무숲")
     data_dir = Path(prompt("데이터 저장 폴더", str(Path.home() / "BambooChatData"))).expanduser().resolve()
-    
+
     print("\n운영 모드 선택:")
     print("  1: HTTPS (권장 - chat.seanchoi.space / Caddy 역방향 프록시)")
     print("  2: HTTP LAN (암호화되지 않은 직접 LAN 접속)")
@@ -185,7 +190,7 @@ def first_run(config_path: Path) -> RoomConfig:
 def main() -> None:
     parser = argparse.ArgumentParser(description="BambooChat classroom LAN server")
     parser.add_argument("--config", type=Path, default=Path("bamboochat.json"))
-    
+
     transport_group = parser.add_mutually_exclusive_group()
     transport_group.add_argument("--https", action="store_true",
                                 help="HTTPS 보안 모드로 서버를 시작합니다 (Caddy 프록시 및 포트 443 필수).")
@@ -202,7 +207,7 @@ def main() -> None:
     args = parser.parse_args()
     config_path = args.config.resolve()
     config = load_config(config_path) if config_path.exists() else first_run(config_path)
-    
+
     if args.open_registration or args.close_registration:
         config.registration_enabled = args.open_registration
         save_config(config, config_path)
@@ -271,9 +276,22 @@ def main() -> None:
             caddy_proc = subprocess.Popen(
                 [str(caddy_bin), "run", "--config", str(caddyfile_path), "--envfile", str(env_path)]
             )
-            time.sleep(0.5)
-            if caddy_proc.poll() is not None:
-                print(f"❌ Caddy 프로세스가 즉시 종료되었습니다 (종료 코드: {caddy_proc.returncode}).")
+            # Bounded readiness check for Caddy
+            ready = False
+            start_time = time.monotonic()
+            while time.monotonic() - start_time < 5.0:
+                if caddy_proc.poll() is not None:
+                    print(f"❌ Caddy 프로세스가 즉시 종료되었습니다 (종료 코드: {caddy_proc.returncode}).")
+                    sys.exit(1)
+                try:
+                    with socket.create_connection(("127.0.0.1", 2019), timeout=0.2):
+                        ready = True
+                        break
+                except OSError:
+                    time.sleep(0.3)
+
+            if not ready and caddy_proc.poll() is not None:
+                print(f"❌ Caddy 프로세스가 시작되지 못했습니다 (종료 코드: {caddy_proc.returncode}).")
                 sys.exit(1)
         except Exception as exc:
             print(f"❌ Caddy 실행 실패: {exc}")

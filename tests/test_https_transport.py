@@ -129,6 +129,38 @@ class TestCaddyValidationAndFailSafe:
                 run.main()
         assert exc_info.value.code == 1
 
+    def test_find_caddy_binary_ignores_directories(self, tmp_path, monkeypatch):
+        # Create a directory named 'caddy'
+        dir_caddy = tmp_path / "caddy"
+        dir_caddy.mkdir()
+        cfg = RoomConfig(caddy_path=str(dir_caddy))
+        monkeypatch.setattr("shutil.which", lambda cmd: None)
+
+        found = run.find_caddy_binary(cfg)
+        assert found is None or found.is_file()
+        if found:
+            assert not found.is_dir()
+
+    def test_dynamic_hostname_rendered_in_caddyfile(self, tmp_path, monkeypatch):
+        caddy_bin = tmp_path / "caddy.exe"
+        caddy_bin.touch()
+        caddy_dir = tmp_path / "caddy"
+        caddy_dir.mkdir()
+        template = caddy_dir / "Caddyfile.template"
+        template.write_text("{hostname} {\n  reverse_proxy 127.0.0.1:8000\n}\n", encoding="utf-8")
+
+        cfg = RoomConfig(public_hostname="custom.domain.test")
+        monkeypatch.setattr(run, "Path", lambda *args: (tmp_path / args[0]) if args and args[0] in ("caddy", ".env") else Path(*args))
+        monkeypatch.setattr(run, "is_port_in_use", lambda port, host="0.0.0.0": False)
+        monkeypatch.setenv("VERCEL_API_TOKEN", "mock_token")
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="dns.providers.vercel\n")
+            caddyfile_path, _ = run.validate_caddy_environment(caddy_bin, cfg)
+            content = caddyfile_path.read_text(encoding="utf-8")
+            assert "custom.domain.test" in content
+            assert "{hostname}" not in content
+
     def test_data_integrity_preserved_across_transport_modes(self):
         # Create user and message in HTTPS mode
         u = database.create_user("student1", "hash123")
