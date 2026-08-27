@@ -31,6 +31,3 @@ certificatesResolvers:
       {ca_server_line}storage: "{acme_storage}"
       dnsChallenge:
         provider: vercel
-        resolvers:
-          - "1.1.1.1:53"
-          - "8.8.8.8:53"
