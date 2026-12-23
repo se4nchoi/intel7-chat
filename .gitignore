@@ -39,3 +39,4 @@ certs/
 node_modules/
 dist/
 frontend/
+*.bundle
